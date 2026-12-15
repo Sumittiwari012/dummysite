@@ -27,9 +27,11 @@ const JSON_HEADERS = { 'Content-Type': 'application/json' };
 const cleanNote = (note) =>
   String(note ?? '').replace(/[^A-Za-z0-9]/g, '').slice(0, 50);
 
-// upi://pay?pa=...&pn=...&am=50.00&cu=INR[&tn=...][&mc=...&tr=...][&aid=...]
+// upi://pay?pa=...&pn=...&am=50.00&cu=INR&tn=<invoice>&tr=<invoice>[&mc=...][&aid=...]
+// The transaction note (tn) and the transaction id / reference (tr) both carry the
+// invoice number, cleaned the same way (letters and digits only).
 // encodeURIComponent (not URLSearchParams) so spaces become %20, not "+".
-const buildUpiLink = ({ amount, note, ref }) => {
+const buildUpiLink = ({ amount, note }) => {
   const parts = [
     `pa=${encodeURIComponent(UPI_PAYEE_VPA)}`,
     `pn=${encodeURIComponent(UPI_PAYEE_NAME)}`,
@@ -37,12 +39,11 @@ const buildUpiLink = ({ amount, note, ref }) => {
     'cu=INR'
   ];
   const safeNote = cleanNote(note);
-  if (safeNote) parts.push(`tn=${encodeURIComponent(safeNote)}`);
-  if (UPI_MCC) {
-    parts.push(`mc=${encodeURIComponent(UPI_MCC)}`);
-    // unique reference per payment, letters and digits only
-    parts.push(`tr=${encodeURIComponent(ref || '')}`);
+  if (safeNote) {
+    parts.push(`tn=${encodeURIComponent(safeNote)}`);   // transaction note
+    parts.push(`tr=${encodeURIComponent(safeNote)}`);   // transaction id / reference: same value
   }
+  if (UPI_MCC) parts.push(`mc=${encodeURIComponent(UPI_MCC)}`);
   if (UPI_AID) parts.push(`aid=${encodeURIComponent(UPI_AID)}`);
   return `upi://pay?${parts.join('&')}`;
 };
@@ -446,8 +447,7 @@ function UpiQrPayment({
   const shownAmount = Number(qrAmount ?? amount);
   const upiLink = buildUpiLink({
     amount: shownAmount,
-    note: invoiceNumber,
-    ref: requestIdRef.current ? `REQ${requestIdRef.current}` : ''
+    note: invoiceNumber
   });
 
   // ── Customer panel: send the amount while the QR is waiting, send 0 when it ends ──
