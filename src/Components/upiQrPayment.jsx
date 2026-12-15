@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { MODES, loadSettings, openCustomerWindow } from './customerDisplay';
 import { getDeviceId, setDisplayAmount, setDisplayPaid } from './remoteDisplay';
+import { comDisplay, useComDisplay } from './comDisplay';
 import './upiQrPayment.css';
 
 // ── Config ────────────────────────────────────────────────────────────
@@ -12,12 +13,9 @@ import './upiQrPayment.css';
 const UPI_API_BASE_URL = 'https://gripstyleapi.runasp.net';
 const UPI_GATEWAY_ID = 1;   // id of the registered UPI phone (MRegisteredPhNumberGateway.Id)
 const UPI_PAYEE_VPA = 'st386700@okaxis';
-const UPI_PAYEE_NAME = 'Sumit Tiwari';
-// Optional extras. Leave both EMPTY unless you copied them from a real QR of THIS
-// same VPA (they must belong together, or Google Pay may refuse the QR).
-//  UPI_AID  Google Pay's merchant profile id (the aid= value on a QR made by Google Pay).
-//  UPI_MCC  merchant category code (mc=). When set, a unique tr= reference is added too.
-const UPI_AID = 'uGICAgIDf7Iz2NQ';   // from the Google Pay QR of st386700@okaxis; set '' to leave it out
+const UPI_PAYEE_NAME = 'Paytm';
+// Both stay empty for this VPA: the new link has no aid or mc.
+const UPI_AID = '';
 const UPI_MCC = '';
 
 const API = `${UPI_API_BASE_URL}/api/Payments`;
@@ -84,6 +82,10 @@ const formatClock = (totalSeconds) => {
  * operator panel instead, right above Accept, so the payment can still be
  * taken and accepted from the one window.
  *
+ * The COM port display (ESP32 over USB serial, see comDisplay.js) runs
+ * alongside all of these modes: QR while waiting, success page when paid,
+ * then back to the welcome page.
+ *
  * Props
  *  amount, invoiceNumber, customerName, gatewayId
  *  targetWindow           window opened by the parent for the customer display (or null)
@@ -103,6 +105,9 @@ function UpiQrPayment({
   onClose
 }) {
   const customerId = UPI_GATEWAY_ID;
+
+  // COM port display state: { supported, connected, connecting }
+  const com = useComDisplay();
 
   // The saved choice: 'panel' | 'window' | 'tab'
   const [displayMode] = useState(() => loadSettings().mode);
@@ -467,6 +472,31 @@ function UpiQrPayment({
     return () => { setDisplayAmount(remoteId, 0, true); };
   }, [remoteId, phase]);
 
+  // ── COM display: show the QR while waiting ──
+  // Leaving "waiting" without a payment (expired, error, cancel, window closed)
+  // puts the welcome screen back. A paid payment is handled by the effect below.
+  useEffect(() => {
+    if (phase !== 'waiting') return undefined;
+    comDisplay.showQr({ qrString: upiLink, amount: shownAmount });
+    return () => {
+      if (!paidFiredRef.current) comDisplay.showWelcome();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, shownAmount, invoiceNumber]);
+
+  // ── COM display: paid -> success page, then back to welcome ──
+  // No cleanup on purpose: the timer lives in comDisplay, so the welcome page
+  // still returns after this window has closed.
+  useEffect(() => {
+    if (phase !== 'paid') return;
+    comDisplay.showSuccessThenWelcome({
+      reference: requestIdRef.current,
+      orderNumber: invoiceNumber,
+      amount: shownAmount
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
   const progress = windowSeconds > 0 ? (secondsLeft / windowSeconds) * 100 : 0;
   const canAccept = phase !== 'paid';
   const timerBlock = (
@@ -569,6 +599,9 @@ function UpiQrPayment({
                   <p className="uqr-note">The QR is also being sent to customer panel "{remoteId}".</p>
                 )}
               </>
+            )}
+            {com.connected && (
+              <p className="uqr-note">The QR is also showing on the COM port display.</p>
             )}
             {timerBlock}
             <p className="uqr-status">Waiting for the customer to pay...</p>

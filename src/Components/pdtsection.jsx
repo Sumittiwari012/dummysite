@@ -152,36 +152,44 @@ function Pdtsection() {
   const [cart, setCart] = useState([]);
 
   const handleAddToCart = (product) => {
-    const salePrice = Number(product.retailSalePrice) || 0;
-    const cgst = Number(product.CGST ?? product.cgst) || 0;
-    const sgst = Number(product.SGST ?? product.sgst) || 0;
-    const hsn = product.HSNCode ?? product.hsnCode ?? product.hsn ?? '-';
+  // Don't add products with zero stock (the card shows product.quantity)
+  const stock = Number(product.quantity);
+  if (product.quantity != null && !Number.isNaN(stock) && stock <= 0) {
+    alert(`"${product.productName}" is out of stock.`);
+    return;
+  }
 
-    setCart((prevCart) => {
-      const existing = prevCart.find((item) => item.id === product.id);
-      if (existing) {
-        return prevCart.map((item) =>
-          item.id === product.id
-            ? { ...item, quantity: item.quantity + 1 }
-            : item
-        );
+  const salePrice = Number(product.retailSalePrice) || 0;
+  const cgst = Number(product.CGST ?? product.cgst) || 0;
+  const sgst = Number(product.SGST ?? product.sgst) || 0;
+  const hsn = product.HSNCode ?? product.hsnCode ?? product.hsn ?? '-';
+  const subCategoryId = product.subCategoryId ?? product.SubCategoryId ?? null;
+
+  setCart((prevCart) => {
+    const existing = prevCart.find((item) => item.id === product.id);
+    if (existing) {
+      return prevCart.map((item) =>
+        item.id === product.id ? { ...item, quantity: item.quantity + 1 } : item
+      );
+    }
+    return [
+      ...prevCart,
+      {
+        id: product.id,
+        name: product.productName,
+        price: salePrice,
+        originalPrice: salePrice,   // baseline the offer engine prices from
+        mrp: Number(product.mrp) || 0,
+        cgst,
+        sgst,
+        hsn,
+        subCategoryId,              // needed to match offers
+        barcode: product.barcode,
+        quantity: 1
       }
-      return [
-        ...prevCart,
-        {
-          id: product.id,
-          name: product.productName,
-          price: salePrice,
-          mrp: Number(product.mrp) || 0,
-          cgst,
-          sgst,
-          hsn,
-          barcode: product.barcode,
-          quantity: 1
-        }
-      ];
-    });
-  };
+    ];
+  });
+};
   const [passwordInput, setPasswordInput] = useState('');
   const [unlockError, setUnlockError] = useState('');
   const FREEZE_PASSWORD = '1234';

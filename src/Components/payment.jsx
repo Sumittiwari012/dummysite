@@ -7,6 +7,7 @@ import {
   openCustomerWindow,
   warmScreenCache
 } from './customerDisplay';
+import { comDisplay, useComDisplay, BAUD_RATES } from './comDisplay';
 
 const PAYMENT_METHODS = ['Cash', 'Card', 'UPI', 'WALLET'];
 
@@ -41,8 +42,14 @@ function Payment({
   const [displayCfg, setDisplayCfg] = useState(() => loadSettings());
   const [showDisplaySettings, setShowDisplaySettings] = useState(false);
 
+  // COM port display (ESP32 over USB serial)
+  const com = useComDisplay();
+
   // Lets "is the customer screen still connected?" be answered instantly at click time
   useEffect(() => { warmScreenCache(); }, []);
+
+  // Re-open the COM display approved earlier, no click needed
+  useEffect(() => { comDisplay.autoConnect(); }, []);
 
   const closeUpi = () => {
     try { upiWindowRef.current?.close(); } catch { /* already closed */ }
@@ -347,6 +354,43 @@ function Payment({
               </div>
             )}
 
+            {method === 'UPI' && com.supported && (
+              <div style={styles.displayRow}>
+                <span>
+                  COM display:{' '}
+                  <strong style={{ color: com.connected ? '#28a745' : '#dc3545' }}>
+                    {com.connected ? 'Connected' : com.connecting ? 'Connecting…' : 'Not connected'}
+                  </strong>
+                </span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <select
+                    value={com.baud}
+                    onChange={(e) => comDisplay.setBaud(e.target.value)}
+                    disabled={com.connected || com.connecting}
+                    title="Baud rate (can only be changed while disconnected)"
+                    style={styles.baudSelect}
+                  >
+                    {BAUD_RATES.map((b) => (
+                      <option key={b} value={b}>{b} baud</option>
+                    ))}
+                  </select>
+                  {com.connected ? (
+                    <button onClick={() => comDisplay.disconnect()} style={styles.fullButton}>
+                      Disconnect
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => comDisplay.connect()}
+                      style={styles.fullButton}
+                      disabled={com.connecting}
+                    >
+                      Connect
+                    </button>
+                  )}
+                </span>
+              </div>
+            )}
+
             {error && <p style={styles.errorText}>{error}</p>}
           </div>
         )}
@@ -486,6 +530,10 @@ const styles = {
   displayRow: {
     display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px',
     fontSize: '0.8rem', color: '#555',
+  },
+  baudSelect: {
+    padding: '8px 6px', border: '1px solid #ccc', borderRadius: '4px',
+    fontSize: '0.8rem', backgroundColor: '#fff',
   },
   amountInput: {
     flex: 1, padding: '10px', border: '1px solid #ccc', borderRadius: '4px', fontSize: '1rem',
