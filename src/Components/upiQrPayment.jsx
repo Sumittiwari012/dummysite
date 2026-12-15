@@ -12,7 +12,7 @@ import './upiQrPayment.css';
 // from this window have to meet inside the same server process.
 const UPI_API_BASE_URL = 'https://gripstyleapi.runasp.net';
 const UPI_GATEWAY_ID = 2;   // id of the registered UPI phone (MRegisteredPhNumberGateway.Id)
-const UPI_PAYEE_VPA = 'paytm.s2uj4tn@pty';
+const UPI_PAYEE_VPA = 'Q885354844@ybl';
 const UPI_PAYEE_NAME = 'Paytm';
 // Both stay empty for this VPA: the new link has no aid or mc.
 const UPI_AID = '';
