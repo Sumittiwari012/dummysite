@@ -18,6 +18,10 @@ const UPI_PAYEE_NAME = 'Paytm';
 const UPI_AID = '';
 const UPI_MCC = '';
 
+// After a payment is accepted, the result card stays until the cashier presses
+// Close. Set a number of milliseconds (e.g. 8000) to close it automatically.
+const RESULT_AUTO_CLOSE_MS = 0;
+
 const API = `${UPI_API_BASE_URL}/api/Payments`;
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
@@ -41,7 +45,6 @@ const buildUpiLink = ({ amount, note }) => {
   const safeNote = cleanNote(note);
   if (safeNote) {
     parts.push(`tn=${encodeURIComponent(safeNote)}`);   // transaction note
-    
   }
   if (UPI_MCC) parts.push(`mc=${encodeURIComponent(UPI_MCC)}`);
   if (UPI_AID) parts.push(`aid=${encodeURIComponent(UPI_AID)}`);
@@ -69,6 +72,57 @@ const formatClock = (totalSeconds) => {
   return `${m}:${s}`;
 };
 
+const rupees = (v) => `₹${Number(v).toFixed(2)}`;
+
+const formatDateTime = (iso) => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('en-IN', {
+    day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true
+  });
+};
+
+// ── Result card: same details as the browser notification (no order / transaction id) ──
+const TONES = {
+  success: { bg: '#e9f7ec', border: '#28a745' },
+  warning: { bg: '#fff3cd', border: '#e0a800' },
+  danger: { bg: '#fdecea', border: '#dc3545' }
+};
+
+function ResultCard({ tone, title, rows, onDismiss }) {
+  const c = TONES[tone] || TONES.success;
+  return (
+    <div
+      role="status"
+      style={{
+        background: c.bg, border: `1px solid ${c.border}`, borderRadius: 8,
+        padding: '10px 12px', margin: '10px 0', textAlign: 'left', fontSize: '0.9rem',
+        position: 'relative'
+      }}
+    >
+      {onDismiss && (
+        <button
+          onClick={onDismiss}
+          aria-label="Dismiss"
+          style={{
+            position: 'absolute', top: 6, right: 8, background: 'none', border: 'none',
+            fontSize: '1.2rem', cursor: 'pointer', color: '#666', lineHeight: 1
+          }}
+        >
+          &times;
+        </button>
+      )}
+      <div style={{ fontWeight: 700, marginBottom: 6, paddingRight: onDismiss ? 22 : 0 }}>{title}</div>
+      {rows.filter(([, v]) => v).map(([label, value]) => (
+        <div key={label} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginBottom: 2 }}>
+          <span style={{ color: '#555' }}>{label}</span>
+          <span style={{ fontWeight: 600, textAlign: 'right', overflowWrap: 'anywhere' }}>{value}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /**
  * Two views of the same payment:
  *
@@ -76,7 +130,8 @@ const formatClock = (totalSeconds) => {
  *    openCustomerWindow()) that shows only the amount, the QR code, the
  *    countdown and the result. No buttons.
  *  - OPERATOR PANEL: an overlay in the POS window with the status, Accept and
- *    Cancel. This is the only place the cashier controls the payment.
+ *    Cancel. This is the only place the cashier controls the payment. It also
+ *    shows the payment result (accepted / declined) with its details.
  *
  * If there is no customer display (panel mode, no second screen connected,
  * pop-up blocked, or the display was closed), the QR is shown in the
@@ -121,12 +176,15 @@ function UpiQrPayment({
   const [qrAmount, setQrAmount] = useState(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [windowSeconds, setWindowSeconds] = useState(0);
-  const [payerName, setPayerName] = useState('');
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [isClosing, setIsClosing] = useState(false);
   const [confirmingAccept, setConfirmingAccept] = useState(false);
-  const [acceptedManually, setAcceptedManually] = useState(false);
+
+  // Details of the accepted payment (shown in the operator panel once paid)
+  const [result, setResult] = useState(null);
+  // The last declined / failed payment attempt on this QR (the QR stays valid)
+  const [failure, setFailure] = useState(null);
 
   // Customer display window
   const [displayWin, setDisplayWin] = useState(
@@ -153,13 +211,22 @@ function UpiQrPayment({
       keepalive
     });
 
-  // Single place that marks the payment as paid
-  const completePaid = ({ amount: paidAmount, payerName: who, requestId, manual = false }) => {
+  // Single place that marks the payment as paid.
+  // `details` is the server's answer (invoiceNumber, paidAt, receivedAmount, amountMatches).
+  const completePaid = ({ amount: paidAmount, payerName: who, requestId, manual = false, details = {} }) => {
     if (paidFiredRef.current) return;
     paidFiredRef.current = true;
     settledRef.current = true;
-    setPayerName(who || '');
-    setAcceptedManually(manual);
+    setResult({
+      manual,
+      amount: paidAmount,
+      payerName: who || '',
+      invoice: details.invoiceNumber || invoiceNumber || '',
+      paidAt: details.paidAt || new Date().toISOString(),
+      receivedAmount: details.receivedAmount ?? null,
+      amountMatches: details.amountMatches ?? null
+    });
+    setFailure(null);
     setPhase('paid');
     onPaidRef.current?.({ amount: paidAmount, payerName: who || '', requestId });
   };
@@ -232,9 +299,9 @@ function UpiQrPayment({
     requestIdRef.current = null;
     setPhase('creating');
     setError('');
-    setPayerName('');
+    setResult(null);
+    setFailure(null);
     setConfirmingAccept(false);
-    setAcceptedManually(false);
 
     const run = async () => {
       if (!customerId) {
@@ -303,11 +370,24 @@ function UpiQrPayment({
             continue;
           }
 
+          if (body.status === 'declined') {
+            // A payment attempt failed. The QR is still valid, so show it and keep waiting.
+            setFailure({
+              amount: body.receivedAmount ?? body.amount,
+              name: body.payerName || '',
+              code: body.responseCode || '',
+              at: body.paidAt || new Date().toISOString(),
+              invoice: body.invoiceNumber || invoiceNumber || ''
+            });
+            continue;
+          }
+
           if (body.status === 'paid') {
             completePaid({
               amount: body.amount ?? created.amount,
               payerName: body.payerName || '',
-              requestId: created.requestId
+              requestId: created.requestId,
+              details: body
             });
           } else if (body.status === 'expired') {
             setPhase('expired');
@@ -361,10 +441,11 @@ function UpiQrPayment({
     return () => host.clearInterval(timer);
   }, [phase, displayWin]);
 
-  // ── Smiley, then close ──
+  // ── After a payment: close by itself only if RESULT_AUTO_CLOSE_MS is set;
+  //    otherwise the cashier closes the result card ──
   useEffect(() => {
-    if (phase !== 'paid') return undefined;
-    const timer = setTimeout(() => onCloseRef.current?.(), 2500);
+    if (phase !== 'paid' || !RESULT_AUTO_CLOSE_MS) return undefined;
+    const timer = setTimeout(() => onCloseRef.current?.(), RESULT_AUTO_CLOSE_MS);
     return () => clearTimeout(timer);
   }, [phase]);
 
@@ -539,6 +620,7 @@ function UpiQrPayment({
           <div className="uqr-display-info">
             {customerInfo}
             {timerBlock}
+            {failure && <p className="uqr-error">Payment failed. Please try again.</p>}
             <p className="uqr-status">Open any UPI app and scan this code</p>
           </div>
         </div>
@@ -565,6 +647,51 @@ function UpiQrPayment({
     </div>
   );
 
+  // ── Result card contents (operator panel) ──
+  let paidCard = null;
+  if (phase === 'paid' && result) {
+    const paidAmount = result.receivedAmount ?? result.amount;
+    const mismatch = result.amountMatches === false;
+    const title = result.manual
+      ? '✅ Payment accepted (manually)'
+      : mismatch
+        ? '⚠️ Payment accepted, amount differs'
+        : '✅ Payment accepted';
+    const status = result.manual
+      ? 'Accepted by the cashier'
+      : mismatch
+        ? `Customer paid ${rupees(paidAmount)}, the QR was for ${rupees(result.amount)}`
+        : 'Verified and matched to the invoice';
+    paidCard = (
+      <ResultCard
+        tone={mismatch ? 'warning' : 'success'}
+        title={title}
+        rows={[
+          ['Invoice', result.invoice],
+          ['Name', result.payerName],
+          ['Amount', rupees(paidAmount)],
+          ['Time', formatDateTime(result.paidAt)],
+          ['Status', status]
+        ]}
+      />
+    );
+  }
+
+  const failureCard = failure && phase === 'waiting' ? (
+    <ResultCard
+      tone="danger"
+      title="❌ Payment declined"
+      onDismiss={() => setFailure(null)}
+      rows={[
+        ['Invoice', failure.invoice],
+        ['Name', failure.name],
+        ['Amount', failure.amount != null ? rupees(failure.amount) : ''],
+        ['Time', formatDateTime(failure.at)],
+        ['Status', `Declined / failed${failure.code ? ` (response code ${failure.code})` : ''}. The customer can try again with this QR.`]
+      ]}
+    />
+  ) : null;
+
   // ── OPERATOR PANEL: status, Accept, Cancel (and the QR when there is no display) ──
   const operatorPanel = (
     <div className="uqr-overlay">
@@ -585,6 +712,7 @@ function UpiQrPayment({
 
         {phase === 'waiting' && (
           <>
+            {failureCard}
             {displayWin ? (
               <p className="uqr-note">The QR code is showing on the customer display.</p>
             ) : (
@@ -611,16 +739,16 @@ function UpiQrPayment({
         {phase === 'paid' && (
           <div className="uqr-paid">
             <div className="uqr-smiley" role="img" aria-label="Payment received">😊</div>
-            <p className="uqr-status">
-              {acceptedManually
-                ? 'Payment accepted'
-                : `Payment received${payerName ? ` from ${payerName}` : ''}`}
-            </p>
+            {paidCard}
+            <button className="uqr-button" onClick={() => onClose?.()}>
+              Close
+            </button>
           </div>
         )}
 
         {phase === 'expired' && (
           <div className="uqr-expired">
+            {failureCard}
             <p className="uqr-status">The time ran out and no payment was received.</p>
             <button className="uqr-button" onClick={() => setAttempt((a) => a + 1)}>
               Generate new QR
