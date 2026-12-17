@@ -31,6 +31,14 @@ const JSON_HEADERS = { 'Content-Type': 'application/json' };
 const cleanNote = (note) =>
   String(note ?? '').replace(/[^A-Za-z0-9]/g, '').slice(0, 50);
 
+// Payments from the Merchant Hub app that were already used by a QR,
+// so one payment can never mark two QRs as paid.
+const usedBridgePayments = new Set();
+const sameText = (a, b) => {
+  const x = cleanNote(a).toLowerCase();
+  return x !== '' && x === cleanNote(b).toLowerCase();
+};
+
 // upi://pay?pa=...&pn=...&am=50.00&cu=INR&tn=<invoice>&tr=<invoice>[&mc=...][&aid=...]
 // The transaction note (tn) and the transaction id / reference (tr) both carry the
 // invoice number, cleaned the same way (letters and digits only).
@@ -142,6 +150,11 @@ function ResultCard({ tone, title, rows, onDismiss }) {
  * alongside all of these modes: QR while waiting, success page when paid,
  * then back to the welcome page.
  *
+ * Payments are confirmed two ways, whichever comes first:
+ *  1) Merchant Hub desktop app (instant): it sends 'paytm-bridge' messages
+ *     straight into this page when it reads a payment from Paytm.
+ *  2) The server (WaitForPayment): the fallback, also used in a normal browser.
+ *
  * Props
  *  amount, invoiceNumber, customerName, gatewayId
  *  targetWindow           window opened by the parent for the customer display (or null)
@@ -195,6 +208,7 @@ function UpiQrPayment({
   const [dispSize, setDispSize] = useState({ w: 800, h: 480 });
 
   const requestIdRef = useRef(null);
+  const createdAtRef = useRef(0);       // when this QR was requested (for the Merchant Hub time check)
   const endAtRef = useRef(0);
   const settledRef = useRef(false);     // paid, or already cancelled: nothing left to clean up
   const paidFiredRef = useRef(false);   // onPaid must fire only once (auto-match OR manual accept)
@@ -311,6 +325,7 @@ function UpiQrPayment({
       }
 
       // 1) Register the amount; the server starts the payment window now.
+      createdAtRef.current = Date.now();
       let created;
       try {
         const res = await fetch(`${API}/CreatePaymentRequest`, {
@@ -424,6 +439,55 @@ function UpiQrPayment({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attempt]);
 
+  const shownAmount = Number(qrAmount ?? amount);
+
+  // ── Early confirmation from the Merchant Hub app (instant, no server trip) ──
+  // The server path above keeps running as the fallback; completePaid ignores
+  // a second "paid", so whichever arrives first wins.
+  useEffect(() => {
+    if (phase !== 'waiting' && phase !== 'expired') return undefined;
+    const onMsg = (e) => {
+      const m = e.data;
+      if (e.origin !== window.location.origin) return;
+      if (!m || m.source !== 'paytm-bridge' || m.type !== 'payment' || !m.payment) return;
+      const p = m.payment;
+      if (!p.key || usedBridgePayments.has(p.key)) return;
+
+      // Same invoice (letters and digits only), same amount
+      const invoiceOk = sameText(p.invoice, invoiceNumber) || sameText(p.comment, invoiceNumber);
+      const amountOk = Math.abs(Number(p.amount) - shownAmount) < 0.005;
+      // Paytm shows no seconds, so allow 2 minutes before this QR was created
+      const timeOk = !p.ts || p.ts >= createdAtRef.current - 2 * 60 * 1000;
+      if (!invoiceOk || !amountOk || !timeOk) return;
+
+      usedBridgePayments.add(p.key);
+      if (p.ok) {
+        completePaid({
+          amount: shownAmount,
+          payerName: p.name || '',
+          requestId: requestIdRef.current,
+          details: {
+            invoiceNumber,
+            paidAt: p.ts ? new Date(p.ts).toISOString() : undefined,
+            receivedAmount: Number(p.amount),
+            amountMatches: true
+          }
+        });
+      } else {
+        setFailure({
+          amount: p.amount,
+          name: p.name || '',
+          code: p.code || '',
+          at: p.ts ? new Date(p.ts).toISOString() : new Date().toISOString(),
+          invoice: invoiceNumber || ''
+        });
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, shownAmount, invoiceNumber]);
+
   // ── Countdown (uses the display window's own timer when there is one, so it
   //    isn't throttled while that window is in front and the POS is behind) ──
   useEffect(() => {
@@ -525,7 +589,6 @@ function UpiQrPayment({
     }
   };
 
-  const shownAmount = Number(qrAmount ?? amount);
   const upiLink = buildUpiLink({
     amount: shownAmount,
     note: invoiceNumber
