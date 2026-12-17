@@ -11,8 +11,8 @@ import './upiQrPayment.css';
 // "payment received" call from the phone and the held WaitForPayment call
 // from this window have to meet inside the same server process.
 const UPI_API_BASE_URL = 'https://gripstyleapi.runasp.net';
-const UPI_GATEWAY_ID = 2;   // id of the registered UPI phone (MRegisteredPhNumberGateway.Id)
-const UPI_PAYEE_VPA = 'Q885354844@ybl';
+const UPI_GATEWAY_ID = 1;   // id of the registered UPI phone (MRegisteredPhNumberGateway.Id)
+const UPI_PAYEE_VPA = 'paytm.s2uj4tn@pty';
 const UPI_PAYEE_NAME = 'Paytm';
 // Both stay empty for this VPA: the new link has no aid or mc.
 const UPI_AID = '';
@@ -41,7 +41,7 @@ const buildUpiLink = ({ amount, note }) => {
   const safeNote = cleanNote(note);
   if (safeNote) {
     parts.push(`tn=${encodeURIComponent(safeNote)}`);   // transaction note
-    parts.push(`tr=${encodeURIComponent(safeNote)}`);   // transaction id / reference: same value
+    
   }
   if (UPI_MCC) parts.push(`mc=${encodeURIComponent(UPI_MCC)}`);
   if (UPI_AID) parts.push(`aid=${encodeURIComponent(UPI_AID)}`);
