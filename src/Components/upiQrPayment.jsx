@@ -488,6 +488,14 @@ function UpiQrPayment({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, shownAmount, invoiceNumber]);
 
+  // ── Tell Merchant Hub to check Paytm every few seconds while this QR is waiting ──
+  // (outside the app, window.paytmBridge does not exist and this does nothing)
+  useEffect(() => {
+    if (phase !== 'waiting') return undefined;
+    try { window.paytmBridge?.setFast?.(true); } catch { /* ignore */ }
+    return () => { try { window.paytmBridge?.setFast?.(false); } catch { /* ignore */ } };
+  }, [phase]);
+
   // ── Countdown (uses the display window's own timer when there is one, so it
   //    isn't throttled while that window is in front and the POS is behind) ──
   useEffect(() => {
