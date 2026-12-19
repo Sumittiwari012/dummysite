@@ -279,6 +279,7 @@ const sendRaw = (line) => {
 export const comDisplay = {
   configure: (options) => Object.assign(config, options),
   connect,
+  autoConnect,
   disconnect,
   setBaud,
   sendRaw,
