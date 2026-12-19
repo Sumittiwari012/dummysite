@@ -1,7 +1,8 @@
 // comDisplay.js
 // Drives the ESP32 payment display over USB serial (Web Serial: Chrome / Edge,
-// https:// or http://localhost). The commands are the same ones the serial
-// monitor page sends, one text line each, ending with a line feed:
+// https:// or http://localhost, or the Merchant Hub desktop app). The commands are
+// the same ones the serial monitor page sends, one text line each, ending with a
+// line feed:
 //
 //   WelcomeScreen**<upiId>
 //   DisplayQRCodeScreen**<qrString>**<amount>**<upiId>
@@ -10,29 +11,45 @@
 //   DisplayCancelQRCodeScreen**<reference>**<order>**<DD-MM-YYYY>**<amount>
 //   DisplayPendingQRCodeScreen**<reference>**<order>**<DD-MM-YYYY>**<amount>
 //
-// Serial settings are the page's defaults: 921600 baud, 8 data bits, no parity,
-// 1 stop bit, no flow control.
+// Serial settings: baud rate chosen with comDisplay.setBaud() (default 921600,
+// remembered), 8 data bits, no parity, 1 stop bit, no flow control.
 //
-// First use: call comDisplay.connect() from a click (the browser asks which COM
-// port). After that the port is remembered and reconnects by itself on load and
-// when the cable is plugged back in.
+// Same flow as the serial monitor page:
+//   1) choose the baud rate (while disconnected)
+//   2) comDisplay.connect() from a click -> the port list opens (browser dialog,
+//      or the Merchant Hub port picker) and you choose the COM port
+//   3) after that the port is remembered and reconnects by itself on load and
+//      when the cable is plugged back in.
 
 import { useEffect, useState } from 'react';
 
 const hasSerial = typeof navigator !== 'undefined' && 'serial' in navigator;
 
+export const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
+
+const savedBaud = (() => {
+  try { return Number(localStorage.getItem('comBaud')) || 0; } catch { return 0; }
+})();
+
 const config = {
   upiId: '',            // set once with comDisplay.configure({ upiId })
-  baudRate: 921600,
+  baudRate: savedBaud || 921600,
   successMs: 5000,      // how long the success screen stays before the welcome screen
   failMs: 4000,         // how long the fail screen stays
   cancelMs: 3000        // how long the cancel screen stays
 };
 
-// The ESP32 usually restarts when the port is opened. Wait before the first command.
-const OPEN_SETTLE_MS = 1500;
+// The ESP32 usually restarts when the port is opened (boot takes 2-3 s).
+// Wait before the first command.
+const OPEN_SETTLE_MS = 3000;
 
-const state = { supported: hasSerial, connected: false, connecting: false };
+const state = {
+  supported: hasSerial,
+  connected: false,
+  connecting: false,
+  error: '',
+  baudRate: config.baudRate
+};
 const listeners = new Set();
 const emit = () => listeners.forEach((fn) => fn({ ...state }));
 
@@ -149,6 +166,7 @@ async function teardown(p) {
 async function open(p) {
   if (port || state.connecting) return state.connected;
   state.connecting = true;
+  state.error = '';
   emit();
   try {
     await p.open({
@@ -168,6 +186,7 @@ async function open(p) {
     return true;
   } catch (err) {
     console.warn('COM display: could not open the port', err);
+    state.error = 'Could not open the port. Check the baud rate and that no other program is using it.';
     port = null;
     writer = null;
     try { await p.close(); } catch { /* not open */ }
@@ -178,19 +197,23 @@ async function open(p) {
   }
 }
 
-// Must be called from a click: the browser asks which COM port to use.
+// Must be called from a click: the port list opens so the user can choose the COM port.
 async function connect() {
   if (!hasSerial || port) return state.connected;
+  state.error = '';
   try {
     const p = await navigator.serial.requestPort();
     return await open(p);
   } catch (err) {
-    if (err.name !== 'NotFoundError') console.warn('COM display: connect failed', err);
+    if (err.name === 'NotFoundError') state.error = 'No port selected.';
+    else console.warn('COM display: connect failed', err);
+    emit();
     return false;
   }
 }
 
 // Uses a port the user allowed earlier, no click needed.
+// (In Merchant Hub only the port the user picked is ever allowed.)
 async function autoConnect() {
   if (!hasSerial || port || state.connecting) return;
   try {
@@ -205,6 +228,16 @@ async function disconnect() {
   keepReading = false;
   try { await reader?.cancel(); } catch { /* ignore */ }
   if (!reader && port) await teardown(port);
+}
+
+// Baud rate can only be changed while disconnected (like the serial monitor page).
+function setBaud(n) {
+  n = Number(n);
+  if (!n || port || state.connecting) return;
+  config.baudRate = n;
+  state.baudRate = n;
+  try { localStorage.setItem('comBaud', String(n)); } catch { /* ignore */ }
+  emit();
 }
 
 if (hasSerial) {
@@ -247,6 +280,7 @@ export const comDisplay = {
   configure: (options) => Object.assign(config, options),
   connect,
   disconnect,
+  setBaud,
   sendRaw,
   showWelcome,
   showPending,
@@ -257,7 +291,7 @@ export const comDisplay = {
   showCancelThenWelcome
 };
 
-// { supported, connected, connecting }
+// { supported, connected, connecting, error, baudRate }
 export function useComDisplay() {
   const [snapshot, setSnapshot] = useState(() => ({ ...state }));
 
