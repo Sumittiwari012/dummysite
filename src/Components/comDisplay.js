@@ -197,13 +197,24 @@ async function open(p) {
   }
 }
 
+// The port the user chose is remembered (USB vendor/product id) so only that one is reopened later.
+const infoKey = (p) => {
+  try {
+    const i = p.getInfo?.() || {};
+    return i.usbVendorId ? `${i.usbVendorId}:${i.usbProductId}` : '';
+  } catch { return ''; }
+};
+const savedPort = () => { try { return localStorage.getItem('comPortInfo') || ''; } catch { return ''; } };
+
 // Must be called from a click: the port list opens so the user can choose the COM port.
 async function connect() {
   if (!hasSerial || port) return state.connected;
   state.error = '';
   try {
     const p = await navigator.serial.requestPort();
-    return await open(p);
+    const ok = await open(p);
+    if (ok) { try { localStorage.setItem('comPortInfo', infoKey(p)); } catch { /* ignore */ } }
+    return ok;
   } catch (err) {
     if (err.name === 'NotFoundError') state.error = 'No port selected.';
     else console.warn('COM display: connect failed', err);
@@ -217,8 +228,11 @@ async function connect() {
 async function autoConnect() {
   if (!hasSerial || port || state.connecting) return;
   try {
+    const want = savedPort();
+    if (!want) return;                       // nothing chosen yet: wait for the user to press Connect
     const ports = await navigator.serial.getPorts();
-    if (ports[0]) await open(ports[0]);
+    const match = ports.find((p) => infoKey(p) === want);
+    if (match) await open(match);
   } catch (err) {
     console.warn('COM display: auto-connect failed', err);
   }
