@@ -11,6 +11,11 @@ import { comDisplay, useComDisplay, BAUD_RATES } from './comDisplay';
 
 const PAYMENT_METHODS = ['Cash', 'Card', 'UPI', 'WALLET'];
 
+// Card and UPI always collect exactly what is still owed: the amount is filled in
+// automatically and cannot be edited. Cash and WALLET start with the remaining
+// amount filled in, but the person can change it (partial payment).
+const AUTO_AMOUNT_METHODS = ['Card', 'UPI'];
+
 // Adjust this if your API is hosted elsewhere / behind a different base path.
 const API_BASE = 'https://dummypossetup.runasp.net/api/OtpChecker';
 
@@ -38,6 +43,11 @@ function Payment({
   const [upiWindow, setUpiWindow] = useState(null);
   const upiWindowRef = useRef(null);
 
+  // Auto-save: only after a payment was added in this window (never when a bill that is
+  // already fully paid is merely opened), and only once.
+  const paidThisSessionRef = useRef(false);
+  const autoSavedRef = useRef(false);
+
   // Where the QR is shown (saved on this computer, see CustomerDisplaySettings)
   const [displayCfg, setDisplayCfg] = useState(() => loadSettings());
   const [showDisplaySettings, setShowDisplaySettings] = useState(false);
@@ -49,7 +59,7 @@ function Payment({
   useEffect(() => { warmScreenCache(); }, []);
 
   // Re-open the COM display approved earlier, no click needed
-  useEffect(() => { comDisplay.autoConnect(); }, []);
+  useEffect(() => { comDisplay.autoConnect?.(); }, []);
 
   const closeUpi = () => {
     try { upiWindowRef.current?.close(); } catch { /* already closed */ }
@@ -80,6 +90,38 @@ function Payment({
     .reduce((sum, p) => sum + p.amount, 0);
   const walletRemaining = Math.max(walletBalance - walletUsed, 0);
 
+  const isAutoAmount = AUTO_AMOUNT_METHODS.includes(method);
+
+  // Remaining amount rounded to 2 decimals (what Card / UPI collect)
+  const remainingRounded = Math.round(remaining * 100) / 100;
+
+  // The amount a method starts with: everything still owed, and for the wallet
+  // no more than the wallet balance that is left.
+  const defaultAmountFor = (m) => {
+    const cap = m === 'WALLET' ? Math.min(remaining, walletRemaining) : remaining;
+    return cap > 0.001 ? cap.toFixed(2) : '';
+  };
+
+  // Cash and WALLET: (re)load the remaining amount whenever the method is picked or
+  // the balance changes (a payment was added or removed). The person can then edit it.
+  // Card and UPI do not use the input: they take the remaining amount directly.
+  useEffect(() => {
+    if (!AUTO_AMOUNT_METHODS.includes(method)) {
+      setAmountInput(defaultAmountFor(method));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [method, remaining, walletRemaining]);
+
+  // Nothing left to pay -> save the bill by itself. For UPI this waits until the cashier
+  // has closed the QR / result window, so the customer still sees "Payment received".
+  useEffect(() => {
+    if (!paidThisSessionRef.current || autoSavedRef.current) return;
+    if (!isFullyPaid || upiAmount != null || otpModalOpen || isSubmitting) return;
+    autoSavedRef.current = true;
+    onComplete();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isFullyPaid, upiAmount, otpModalOpen, isSubmitting]);
+
   const getCounterId = () => {
     // Adjust the key/source here to match however you store the logged-in counter.
     const raw = localStorage.getItem('counterId');
@@ -88,26 +130,17 @@ function Payment({
   };
 
   const handleSelectMethod = (m) => {
-    setMethod(m);
+    setMethod(m);   // the effect above loads the starting amount for Cash / WALLET
     setError('');
-
-    if (m === 'WALLET') {
-      // Default to using the full available wallet balance, capped at what's still owed.
-      // The person can still edit this field down for a partial wallet payment.
-      const defaultWalletAmount = Math.min(remaining, walletRemaining);
-      setAmountInput(defaultWalletAmount > 0 ? defaultWalletAmount.toFixed(2) : '');
-    } else {
-      setAmountInput('');
-    }
   };
 
   // payMethod is explicit because the UPI callback can fire after the user
   // has switched the selected method.
   const commitPayment = (amt, payMethod = method) => {
+    paidThisSessionRef.current = true;
     const newPayments = [...payments, { method: payMethod, amount: amt, paidAt: new Date().toISOString() }];
     setPayments(newPayments);
     onUpdatePayments(newPayments); // persist to parent's in-memory store, keyed by invoice
-    setAmountInput('');
   };
 
   const validateAmount = (amt) => {
@@ -167,7 +200,8 @@ function Payment({
   };
 
   const handleAddPayment = () => {
-    const amt = Number(amountInput);
+    // Card / UPI always take what is still owed; Cash / WALLET take the (editable) input.
+    const amt = isAutoAmount ? remainingRounded : Number(amountInput);
     const validationError = validateAmount(amt);
     setError(validationError);
     if (validationError) return;
@@ -254,12 +288,13 @@ function Payment({
     setOtpError('');
   };
 
+  // Cash / WALLET: put the full remaining amount back after the person edited it
   const handlePayFull = () => {
-    const cap = method === 'WALLET' ? Math.min(remaining, walletRemaining) : remaining;
-    setAmountInput(cap.toFixed(2));
+    setAmountInput(defaultAmountFor(method));
   };
 
   const handleRemovePayment = (index) => {
+    autoSavedRef.current = false;   // the bill is not complete any more
     const newPayments = payments.filter((_, i) => i !== index);
     setPayments(newPayments);
     onUpdatePayments(newPayments);
@@ -326,22 +361,41 @@ function Payment({
             </div>
 
             <div style={styles.inputRow}>
-              <input
-                type="number"
-                placeholder="Amount"
-                value={amountInput}
-                onChange={(e) => setAmountInput(e.target.value)}
-                style={styles.amountInput}
-              />
-              <button onClick={handlePayFull} style={styles.fullButton}>Pay Full</button>
+              {isAutoAmount ? (
+                // Card / UPI: the remaining amount, filled in automatically (not editable)
+                <input
+                  type="text"
+                  value={remainingRounded.toFixed(2)}
+                  readOnly
+                  tabIndex={-1}
+                  title="The remaining amount is used automatically"
+                  style={{ ...styles.amountInput, ...styles.amountInputLocked }}
+                />
+              ) : (
+                // Cash / WALLET: starts with the remaining amount, can be edited
+                <input
+                  type="number"
+                  placeholder="Amount"
+                  value={amountInput}
+                  onChange={(e) => setAmountInput(e.target.value)}
+                  style={styles.amountInput}
+                />
+              )}
+              {!isAutoAmount && (
+                <button onClick={handlePayFull} style={styles.fullButton}>Pay Full</button>
+              )}
               <button onClick={handleAddPayment} style={styles.addButton} disabled={otpSending}>
-                {otpSending && method === 'WALLET'
-                  ? 'Sending OTP...'
-                  : method === 'UPI'
-                    ? 'Show QR'
-                    : 'Add'}
+                {otpSending && method === 'WALLET' ? 'Sending OTP...' : 'Pay'}
               </button>
             </div>
+
+            {isAutoAmount && (
+              <p style={styles.autoHint}>
+                {method === 'UPI'
+                  ? `Pay shows the QR for the remaining ₹${remainingRounded.toFixed(2)}.`
+                  : `Card collects the full remaining ₹${remainingRounded.toFixed(2)}.`}
+              </p>
+            )}
 
             {method === 'UPI' && (
               <div style={styles.displayRow}>
@@ -364,7 +418,7 @@ function Payment({
                 </span>
                 <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <select
-                    value={com.baud}
+                    value={com.baudRate ?? com.baud}
                     onChange={(e) => comDisplay.setBaud(e.target.value)}
                     disabled={com.connected || com.connecting}
                     title="Baud rate (can only be changed while disconnected)"
@@ -389,6 +443,10 @@ function Payment({
                   )}
                 </span>
               </div>
+            )}
+
+            {method === 'UPI' && com.supported && com.error && !com.connected && (
+              <p style={styles.errorText}>COM display: {com.error}</p>
             )}
 
             {error && <p style={styles.errorText}>{error}</p>}
@@ -538,6 +596,10 @@ const styles = {
   amountInput: {
     flex: 1, padding: '10px', border: '1px solid #ccc', borderRadius: '4px', fontSize: '1rem',
   },
+  amountInputLocked: {
+    backgroundColor: '#f1f3f5', color: '#333', cursor: 'not-allowed', fontWeight: 'bold',
+  },
+  autoHint: { margin: 0, fontSize: '0.8rem', color: '#6c757d' },
   fullButton: {
     padding: '10px 12px', backgroundColor: '#eee', border: '1px solid #ccc',
     borderRadius: '4px', cursor: 'pointer', fontSize: '0.85rem', whiteSpace: 'nowrap',
