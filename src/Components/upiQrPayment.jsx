@@ -22,6 +22,9 @@ const UPI_MCC = '';
 // Close. Set a number of milliseconds (e.g. 8000) to close it automatically.
 const RESULT_AUTO_CLOSE_MS = 0;
 
+// The COM port display shows the UPI ID on its welcome and QR screens.
+comDisplay.configure({ upiId: UPI_PAYEE_VPA });
+
 const API = `${UPI_API_BASE_URL}/api/Payments`;
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
@@ -147,8 +150,15 @@ function ResultCard({ tone, title, rows, onDismiss }) {
  * taken and accepted from the one window.
  *
  * The COM port display (ESP32 over USB serial, see comDisplay.js) runs
- * alongside all of these modes: QR while waiting, success page when paid,
- * then back to the welcome page.
+ * alongside all of these modes. It gets the same screen commands as the serial
+ * monitor page, following the payment:
+ *   creating                  -> Pending screen
+ *   waiting                   -> QR code screen
+ *   paid                      -> Success screen, then Welcome
+ *   declined attempt          -> Fail screen, then the QR again
+ *   expired                   -> Fail screen, then Welcome
+ *   cancelled / closed unpaid -> Cancel screen, then Welcome
+ *   error                     -> Welcome
  *
  * Payments are confirmed two ways, whichever comes first:
  *  1) Merchant Hub desktop app (instant): it sends 'paytm-bridge' messages
@@ -624,30 +634,46 @@ function UpiQrPayment({
     return () => { setDisplayAmount(remoteId, 0, true); };
   }, [remoteId, phase]);
 
-  // ── COM display: show the QR while waiting ──
-  // Leaving "waiting" without a payment (expired, error, cancel, window closed)
-  // puts the welcome screen back. A paid payment is handled by the effect below.
-  useEffect(() => {
-    if (phase !== 'waiting') return undefined;
-    comDisplay.showQr({ qrString: upiLink, amount: shownAmount });
-    return () => {
-      if (!paidFiredRef.current) comDisplay.showWelcome();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, shownAmount, invoiceNumber]);
+  // ── COM port display (ESP32 over USB serial, see comDisplay.js) ──
+  // The screen follows the payment:
+  //   creating -> Pending          waiting  -> QR code
+  //   paid     -> Success, then Welcome
+  //   declined attempt -> Fail, then the QR again
+  //   expired  -> Fail, then Welcome
+  //   cancelled / window closed unpaid -> Cancel, then Welcome
+  //   error    -> Welcome
+  // The "then ..." timers live in comDisplay, so they still run after this
+  // window has closed. Any newer screen replaces a pending one.
+  const getComInfo = () => ({
+    reference: requestIdRef.current || invoiceNumber || '',
+    orderNumber: invoiceNumber || '',
+    amount: shownAmount
+  });
+  const getComInfoRef = useRef(getComInfo);
+  getComInfoRef.current = getComInfo;
 
-  // ── COM display: paid -> success page, then back to welcome ──
-  // No cleanup on purpose: the timer lives in comDisplay, so the welcome page
-  // still returns after this window has closed.
   useEffect(() => {
-    if (phase !== 'paid') return;
-    comDisplay.showSuccessThenWelcome({
-      reference: requestIdRef.current,
-      orderNumber: invoiceNumber,
-      amount: shownAmount
-    });
+    const info = getComInfoRef.current();
+    if (phase === 'creating') comDisplay.showPending(info);
+    else if (phase === 'waiting') comDisplay.showQr({ qrString: upiLink, amount: shownAmount });
+    else if (phase === 'paid') comDisplay.showSuccessThenWelcome(info);
+    else if (phase === 'expired') comDisplay.showFailThenWelcome(info);
+    else if (phase === 'error') comDisplay.showWelcome();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase]);
+  }, [phase, shownAmount, upiLink]);
+
+  // A declined attempt: the QR is still valid, so the QR comes back after the fail screen.
+  useEffect(() => {
+    if (!failure || phase !== 'waiting') return;
+    comDisplay.showFailThenQr(getComInfoRef.current(), { qrString: upiLink, amount: shownAmount });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [failure]);
+
+  // This window closes without a payment (Cancel, or closed by the POS): show the cancel screen.
+  useEffect(() => () => {
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!paidFiredRef.current) comDisplay.showCancelThenWelcome(getComInfoRef.current());
+  }, []);
 
   const progress = windowSeconds > 0 ? (secondsLeft / windowSeconds) * 100 : 0;
   const canAccept = phase !== 'paid';
@@ -841,6 +867,13 @@ function UpiQrPayment({
         {phase !== 'paid' && !displayWin && (displayMode === MODES.WINDOW || displayMode === MODES.TAB) && (
           <button className="uqr-link" onClick={openDisplay}>
             Open customer display
+          </button>
+        )}
+
+        {/* The first time, the browser asks which COM port to use. After that it reconnects by itself. */}
+        {phase !== 'paid' && com.supported && !com.connected && (
+          <button className="uqr-link" onClick={() => comDisplay.connect()} disabled={com.connecting}>
+            {com.connecting ? 'Connecting COM display...' : 'Connect COM display'}
           </button>
         )}
 
